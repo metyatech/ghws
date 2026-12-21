@@ -11,6 +11,18 @@ $root = (Resolve-Path -LiteralPath $CopiesRoot).Path
 $summaries = @()
 $runFailures = @()
 
+function Assert-NoUnityEditorProcess {
+    try {
+        $runningUnity = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -ieq 'Unity' })
+    } catch {
+        throw "Could not verify whether Unity.exe is already running; refusing to launch Unity. $($_.Exception.Message)"
+    }
+    if ($runningUnity.Count -gt 0) {
+        $processIds = ($runningUnity | ForEach-Object { $_.Id }) -join ', '
+        throw "Unity.exe is already running (PID(s): $processIds); refusing to start another Unity editor. Close it and retry."
+    }
+}
+
 foreach ($copyName in @('baseline', 'candidate')) {
     $project = Join-Path $root $copyName
     foreach ($target in @(@('PC', 'StandaloneWindows64'), @('Android', 'Android'))) {
@@ -18,20 +30,13 @@ foreach ($copyName in @('baseline', 'candidate')) {
         $buildTarget = $target[1]
         $log = Join-Path $project "Results/package-integration-$label.log"
         $resultPath = Join-Path $project "Results/package-integration-results-$label.json"
+        Assert-NoUnityEditorProcess
         New-Item -ItemType Directory -Force -Path (Join-Path $project 'Results') | Out-Null
         foreach ($staleOutput in @($resultPath, $log)) {
             if (Test-Path -LiteralPath $staleOutput) { Remove-Item -LiteralPath $staleOutput -Force }
             if (Test-Path -LiteralPath $staleOutput) { throw "Could not remove stale Unity output: $staleOutput" }
         }
-        try {
-            $runningUnity = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -ieq 'Unity' })
-        } catch {
-            throw "Could not verify whether Unity.exe is already running; refusing to launch Unity. $($_.Exception.Message)"
-        }
-        if ($runningUnity.Count -gt 0) {
-            $processIds = ($runningUnity | ForEach-Object { $_.Id }) -join ', '
-            throw "Unity.exe is already running (PID(s): $processIds); refusing to start another Unity editor. Close it and retry."
-        }
+        Assert-NoUnityEditorProcess
         $launchTimeUtc = [DateTime]::UtcNow
         & $unityPath -batchmode -nographics -projectPath $project -buildTarget $buildTarget -executeMethod PackageIntegrationProbe.Run -logFile $log
         $exitCode = $LASTEXITCODE
