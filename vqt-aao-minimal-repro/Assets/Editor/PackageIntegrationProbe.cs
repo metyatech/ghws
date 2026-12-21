@@ -74,10 +74,14 @@ public static class PackageIntegrationProbe
         public bool animatedPreconditionObserved;
         public bool originalAnimatedMaterialObserved;
         public bool convertedAnimatedMaterialObserved;
+        public bool materialPlatformPreconditionObserved;
         public bool replacementWriteObserved;
         public bool replacementSurvivedAao;
         public bool floatWriteSurvivedAao;
         public bool transformWriteSurvivedAao;
+        public bool blendshapeInputPreconditionObserved;
+        public bool probeShapeRetainedAfterAao;
+        public bool frozenShapeRemovedAfterAao;
         public bool controllerClearObserved;
         public bool controllerRestoreObserved;
         public bool controllerIdentityRestored;
@@ -94,6 +98,7 @@ public static class PackageIntegrationProbe
         public CaseResult result;
         public GameObject root;
         public Renderer renderer;
+        public SkinnedMeshRenderer aaoRenderer;
         public Animator animator;
         public ReproFloatTarget floatTarget;
         public Material animated;
@@ -199,12 +204,17 @@ public static class PackageIntegrationProbe
     {
         if (active == null) return;
         var result = active.result;
-        Snapshot(context, "after-vqt-before-external-write");
         active.root = context.AvatarRootObject;
         active.renderer = context.AvatarRootObject.transform.Find("Target")?.GetComponent<Renderer>();
+        active.aaoRenderer = FindAaoRenderer(context.AvatarRootObject);
         active.floatTarget = context.AvatarRootObject.GetComponentInChildren<ReproFloatTarget>(true);
-        if (active.renderer == null || active.floatTarget == null)
+        if (active.renderer == null || active.aaoRenderer == null || active.floatTarget == null)
             throw new InvalidOperationException("VQT removed a required generated renderer or control target.");
+        var beforeAao = Snapshot(context, "after-vqt-before-external-write");
+        result.blendshapeInputPreconditionObserved = beforeAao.blendShapeNames.Contains("ProbeShape") &&
+                                                     beforeAao.blendShapeNames.Contains("FrozenShape");
+        if (!result.blendshapeInputPreconditionObserved)
+            throw new InvalidOperationException("AAOTrigger input mesh must contain animated ProbeShape and frozen FrozenShape before AAO.");
         var avatarAnimator = context.AvatarRootObject.GetComponent<Animator>();
         if (avatarAnimator == null) throw new InvalidOperationException("Animator disappeared before the external write.");
         active.animator = avatarAnimator;
@@ -216,7 +226,10 @@ public static class PackageIntegrationProbe
         var evaluated = active.renderer.sharedMaterial;
         result.originalAnimatedMaterialObserved = evaluated == active.animated;
         result.convertedAnimatedMaterialObserved = evaluated == active.converted;
-        result.animatedPreconditionObserved = result.originalAnimatedMaterialObserved || result.convertedAnimatedMaterialObserved;
+        result.materialPlatformPreconditionObserved = result.target == "Android"
+            ? result.convertedAnimatedMaterialObserved
+            : result.originalAnimatedMaterialObserved;
+        result.animatedPreconditionObserved = result.materialPlatformPreconditionObserved;
         Snapshot(context, "animated-precondition-before-external-write");
 
         active.renderer.sharedMaterial = active.replacement;
@@ -238,13 +251,16 @@ public static class PackageIntegrationProbe
         active.result.floatWriteSurvivedAao = Mathf.Approximately(after.controlFloat, 4.37f);
         active.result.transformWriteSurvivedAao = after.localPosition == new Vector3(9f, 8f, 7f) &&
                                                   after.localScale == new Vector3(2f, 3f, 4f);
+        active.result.probeShapeRetainedAfterAao = after.blendShapeNames.Contains("ProbeShape");
+        active.result.frozenShapeRemovedAfterAao = !after.blendShapeNames.Contains("FrozenShape");
         active.result.status = active.result.errors.Count == 0 && active.result.animatedPreconditionObserved && active.result.replacementWriteObserved &&
                                active.result.controllerClearObserved && active.result.controllerRestoreObserved &&
-                               active.result.controllerIdentityRestored
+                               active.result.controllerIdentityRestored && active.result.blendshapeInputPreconditionObserved &&
+                               active.result.probeShapeRetainedAfterAao && active.result.frozenShapeRemovedAfterAao
             ? "observed"
             : "inconclusive";
         if (active.result.status == "inconclusive")
-            active.result.inconclusiveReason = "NDMF completed, but an Animated/write precondition or instrumented AAO controller clear/restore event was not observed.";
+            active.result.inconclusiveReason = "NDMF completed, but the platform-specific animated material, external-write, controller clear/restore, or AAO blendshape precondition/result was not observed.";
         active = null;
     }
 
@@ -275,11 +291,11 @@ public static class PackageIntegrationProbe
 
             var targetObject = new GameObject("Target");
             targetObject.transform.SetParent(root.transform, false);
-            var mesh = CreateMesh(folder + "/mesh.asset", true);
+            var targetMesh = CreateMesh(folder + "/target-mesh.asset", false);
             Renderer renderer;
             if (kind == "MeshRenderer")
             {
-                targetObject.AddComponent<MeshFilter>().sharedMesh = mesh;
+                targetObject.AddComponent<MeshFilter>().sharedMesh = targetMesh;
                 renderer = targetObject.AddComponent<MeshRenderer>();
             }
             else if (kind == "ParticleSystemRenderer")
@@ -287,13 +303,13 @@ public static class PackageIntegrationProbe
                 targetObject.AddComponent<ParticleSystem>();
                 var particle = targetObject.GetComponent<ParticleSystemRenderer>();
                 particle.renderMode = ParticleSystemRenderMode.Mesh;
-                particle.mesh = mesh;
+                particle.mesh = targetMesh;
                 renderer = particle;
             }
             else
             {
                 var skinned = targetObject.AddComponent<SkinnedMeshRenderer>();
-                skinned.sharedMesh = mesh;
+                skinned.sharedMesh = targetMesh;
                 renderer = skinned;
             }
             renderer.sharedMaterial = original;
@@ -301,7 +317,7 @@ public static class PackageIntegrationProbe
             var aaoTrigger = new GameObject("AAOTrigger");
             aaoTrigger.transform.SetParent(root.transform, false);
             var aaoRenderer = aaoTrigger.AddComponent<SkinnedMeshRenderer>();
-            aaoRenderer.sharedMesh = mesh;
+            aaoRenderer.sharedMesh = CreateMesh(folder + "/aao-trigger-mesh.asset", true);
             aaoRenderer.sharedMaterial = original;
             aaoRenderer.enabled = false;
             // A generated AAO tag enables Trace and Optimize and forces its MeshInfo2 lifecycle around this blendshape.
@@ -332,13 +348,14 @@ public static class PackageIntegrationProbe
                 result = result,
                 root = root,
                 renderer = renderer,
+                aaoRenderer = aaoRenderer,
                 animator = animator,
                 floatTarget = floatTarget,
                 animated = animated,
                 converted = converted,
                 replacement = replacement
             };
-            SnapshotLocal(result, "before-ndmf", animator, renderer, floatTarget, mesh);
+            SnapshotLocal(result, "before-ndmf", animator, renderer, floatTarget, aaoRenderer);
             AvatarProcessor.ProcessAvatar(root, nadena.dev.ndmf.AmbientPlatform.CurrentPlatform);
             if (active != null)
                 throw new InvalidOperationException("Expected package integration passes did not bracket the AAO phase.");
@@ -364,10 +381,15 @@ public static class PackageIntegrationProbe
         var renderer = context.AvatarRootObject.transform.Find("Target")?.GetComponent<Renderer>();
         var animator = context.AvatarRootObject.GetComponent<Animator>();
         var floatTarget = context.AvatarRootObject.GetComponentInChildren<ReproFloatTarget>(true);
-        var mesh = context.AvatarRootObject.GetComponentInChildren<SkinnedMeshRenderer>(true)?.sharedMesh;
-        if (renderer == null || animator == null || floatTarget == null)
+        var aaoRenderer = FindAaoRenderer(context.AvatarRootObject);
+        if (renderer == null || animator == null || floatTarget == null || aaoRenderer == null)
             throw new InvalidOperationException("A required generated probe component was removed during processing.");
-        var snapshot = SnapshotLocal(active.result, phase, animator, renderer, floatTarget, mesh);
+        active.root = context.AvatarRootObject;
+        active.renderer = renderer;
+        active.animator = animator;
+        active.floatTarget = floatTarget;
+        active.aaoRenderer = aaoRenderer;
+        var snapshot = SnapshotLocal(active.result, phase, animator, renderer, floatTarget, aaoRenderer);
         return snapshot;
     }
 
@@ -396,11 +418,10 @@ public static class PackageIntegrationProbe
                                                        active.result.controllerIdBeforeClear == controllerId;
         }
         if (active.root == null || active.renderer == null || active.floatTarget == null || active.animator == null) return;
-        SnapshotLocal(active.result, "aao-" + phase, active.animator, active.renderer, active.floatTarget,
-            active.root.GetComponentInChildren<SkinnedMeshRenderer>(true)?.sharedMesh);
+        SnapshotLocal(active.result, "aao-" + phase, active.animator, active.renderer, active.floatTarget, active.aaoRenderer);
     }
 
-    private static Snapshot SnapshotLocal(CaseResult result, string phase, Animator animator, Renderer renderer, ReproFloatTarget floatTarget, Mesh mesh)
+    private static Snapshot SnapshotLocal(CaseResult result, string phase, Animator animator, Renderer renderer, ReproFloatTarget floatTarget, SkinnedMeshRenderer aaoRenderer)
     {
         var material = renderer.sharedMaterial;
         var controller = animator.runtimeAnimatorController;
@@ -480,10 +501,17 @@ public static class PackageIntegrationProbe
             objectCurveBindings = bindings.ToArray(),
             objectCurveKeys = objectKeys.ToArray(),
             floatCurveBindings = floatBindings.ToArray(),
-            blendShapeNames = mesh == null ? Array.Empty<string>() : Enumerable.Range(0, mesh.blendShapeCount).Select(mesh.GetBlendShapeName).ToArray()
+            blendShapeNames = aaoRenderer == null || aaoRenderer.sharedMesh == null
+                ? Array.Empty<string>()
+                : Enumerable.Range(0, aaoRenderer.sharedMesh.blendShapeCount).Select(aaoRenderer.sharedMesh.GetBlendShapeName).ToArray()
         };
         result.snapshots.Add(snapshot);
         return snapshot;
+    }
+
+    private static SkinnedMeshRenderer FindAaoRenderer(GameObject avatarRoot)
+    {
+        return avatarRoot.transform.Find("AAOTrigger")?.GetComponent<SkinnedMeshRenderer>();
     }
 
     private static RuntimeAnimatorController CreateController(string path, string rendererKind, Material animated, Material original, GameObject root)
