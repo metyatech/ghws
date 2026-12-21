@@ -24,7 +24,29 @@ This command runs Editor batchmode, not Play Mode. Cases whose animated-material
 
 Independent review caught two coverage defects in the initial probe: it had nulled `Renderer.sharedMaterials` while labeling the operation as a direct-null case, and its object-reference curve used Animated at both keys. The corrected fixture now names that renderer operation `renderer-material-null-restore`, uses Original at t=0 and Animated at t=1, and performs the actual `animator.runtimeAnimatorController = null` operation in `controller-null-restore`. The controller case records the saved/observed controller IDs and material IDs at each step; its flags expose the animated precondition, whether null restores Original, and whether reassigning the controller or evaluating it changes the material. The control case performs the same controller operation without a material curve.
 
-Package integration and SDK preprocessing require the official VRChat SDK packages and a separate Unity run; neither is represented as verified by this fixture.
+## Package integration regression fixture
+
+The package-stage fixture prepares two isolated project copies with genuine official VPM archives embedded as local UPM folder dependencies. It does not register VPM repositories or change user VPM settings. The baseline pins SDK 3.10.7, AAO 1.9.25, VQT 3.0.6, and NDMF 1.15.1. The candidate pins SDK 3.10.7, AAO 1.9.26, VQT 3.0.6, and NDMF 1.15.4, then applies a test-only AAO patch that exposes its existing reflected `Rebind(false)` operation through an internal helper and calls it immediately before controller evacuation. The setup script verifies each archive SHA-256 and package name/version before installing it. Unity resolves the pinned UPM dependencies from the normal Unity registry.
+
+Prepare new copies in an absent or empty directory:
+
+```powershell
+.\scripts\Prepare-PackageIntegrationCopies.ps1 -Destination .\package-run
+```
+
+Run the PC and Android NDMF builds in batchmode, sequentially, against separate baseline and candidate copies:
+
+```powershell
+.\scripts\Run-PackageIntegrationCopies.ps1 -UnityEditor 'C:\Path\To\Unity.exe' -CopiesRoot .\package-run
+```
+
+The runner invokes Unity 2022.3.22f1 with `-batchmode -nographics`, `-buildTarget StandaloneWindows64` and `-buildTarget Android`, and `-executeMethod PackageIntegrationProbe.Run`. It makes three fresh generated avatars per platform copy: MeshRenderer, ParticleSystemRenderer, and SkinnedMeshRenderer. Each avatar includes a generated skinned mesh with an animated and a frozen blendshape, plus an AAO FreezeBlendShape component. An AnimatorOverrideController switches Original to Animated at t=1 and binds a float, local position, and blendshape. VQT uses a generated material-replacement setting targeting a distinct Converted material. A probe NDMF pass snapshots VQT output and writes a third Replacement material plus distinct float, position, and scale immediately before AAO; a later pass captures the state after AAO. Test-only AAO source instrumentation records controller identity and material/float/transform snapshots immediately before and after controller clear and restore.
+
+Each platform result is written to `Results/package-integration-results-PC.json` or `Results/package-integration-results-Android.json` inside each copy. It records package versions, source/converted/replacement material identities and shaders, AnimatorOverrideController mappings, object-reference curve keys and remapping, float/transform/blendshape bindings, controller identity/state, AAO clear/restore events, and the values at each phase. The batch script requires all three baseline cases to lose Replacement and the candidate to preserve Replacement, float, and transform. An absent AAO clear/restore event, missing shader, failed precondition, or processing exception is reported as inconclusive/error and fails the runner. Generated case assets and NDMF temporary assets are deleted in the Editor runner's `finally` block.
+
+This command invokes the public NDMF `AvatarProcessor.ProcessAvatar` entry point under the current Unity target. It does not invoke the VRChat SDK's `Build` or `BuildAndTest` operation. The official SDK builder API obtains a builder only after the SDK panel has been enabled; this fixture deliberately does not open the panel in batchmode, so `sdkBuildStatus` remains `inconclusive` in its result. No SDK preprocessing result is claimed. Neither path uploads anything.
+
+The package archives and generated-only fixture have not been run in Unity in the preparation VM. The host run is required before accepting any baseline-red/candidate-green result or claiming the candidate patch works.
 
 ## External-write follow-up probe
 
