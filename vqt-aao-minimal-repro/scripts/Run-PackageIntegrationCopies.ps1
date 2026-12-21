@@ -32,11 +32,11 @@ foreach ($copyName in @('baseline', 'candidate')) {
         $resultPath = Join-Path $project "Results/package-integration-results-$label.json"
         Assert-NoUnityEditorProcess
         New-Item -ItemType Directory -Force -Path (Join-Path $project 'Results') | Out-Null
+        Assert-NoUnityEditorProcess
         foreach ($staleOutput in @($resultPath, $log)) {
             if (Test-Path -LiteralPath $staleOutput) { Remove-Item -LiteralPath $staleOutput -Force }
             if (Test-Path -LiteralPath $staleOutput) { throw "Could not remove stale Unity output: $staleOutput" }
         }
-        Assert-NoUnityEditorProcess
         $launchTimeUtc = [DateTime]::UtcNow
         & $unityPath -batchmode -nographics -projectPath $project -buildTarget $buildTarget -executeMethod PackageIntegrationProbe.Run -logFile $log
         $exitCode = $LASTEXITCODE
